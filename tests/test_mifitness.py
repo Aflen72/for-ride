@@ -207,8 +207,10 @@ class ConnectorConfigTests(unittest.TestCase):
             with patch.dict(sys.modules,{"mi_fitness_mcp.config":fake}), \
                  patch.object(sys,"path",list(sys.path)), patch.dict(os.environ,{"MIFITNESS_DB":""}):
                 parsed=prepare_connector(repo)
-            self.assertEqual(parsed.database_path,repo/"data/test.db")
-            self.assertEqual(parsed.logs_path,repo/"logs/test.log")
+            # Windows can spell the same temp directory using its 8.3 alias.
+            expected_root = repo.resolve()
+            self.assertEqual(parsed.database_path,expected_root/"data/test.db")
+            self.assertEqual(parsed.logs_path,expected_root/"logs/test.log")
             self.assertFalse(parsed.database_path.exists())
 
 
