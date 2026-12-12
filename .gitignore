@@ -18,3 +18,18 @@ venv/
 *.gpx
 *.tcx
 *.sqlite3-*
+
+# Local credentials, health caches and rider exports
+.intervals-key
+*.key
+*.pem
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+_tmp/
+_data/
+.indoor-coach/
+private/
+exports/
+reports/

@@ -80,6 +80,21 @@ class PartialSyncTests(unittest.TestCase):
             self.assertEqual(rec['duration_minutes'],30)
             self.assertEqual(rec['normalized_power_w'],150)
 
+    def test_null_primary_power_preserves_comparable_history_after_sync(self):
+        rows = [
+            ride('i601', start_date_local='2040-11-14', average_watts=999),
+            ride('i602', icu_average_watts=None, average_watts=140),
+        ]
+        with self.transport(rows, []):
+            sync, report = self.cli(
+                command('sync_icu', **SYNC),
+                command('prepare_analysis', **ARGS, target_id='i602', refresh=False))
+        self.assertEqual(sync['result']['status'], 'success')
+        evidence = report['result']['data_review']['evidence_workflow']
+        self.assertEqual(evidence['target']['avg_power_w'], 140)
+        self.assertEqual([row['id'] for row in evidence['comparison']['records']], ['i601'])
+        self.assertEqual(evidence['comparison']['records'][0]['avg_power_w'], 140)
+
     def test_normalization_and_validation_failures_isolated_both_sources_and_persisted(self):
         import sqlite3
         rows=[ride('i511',0), 'PRIVATE_ACTIVITIES_PAYLOAD', ride('i512',moving_time=0),

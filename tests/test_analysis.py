@@ -91,12 +91,42 @@ class AnalysisTests(unittest.TestCase):
         for w in p["week_plan"]:
             self.assertEqual(w["duration_minutes"], sum(s["duration_minutes"] for s in w["steps"]))
         a["caution_flags"] = ["sleep_hours"]
-        self.assertEqual(recommend(a)["next_workout"]["kind"], "rest")
+        self.assertFalse(recommend(a)["planning_limits"]["recovery_adjustment"]["applied"])
 
-    def test_high_subjective_fatigue_without_baseline(self):
+    def test_earlier_bedtime_is_not_a_caution(self):
+        earlier = records() + [dict(date=TODAY, bedtime="21:50")]  # ~120 min earlier than 23:50
+        self.assertNotIn("bedtime", analyze([], earlier, as_of=TODAY)["caution_flags"])
+        later = records() + [dict(date=TODAY, bedtime="01:50")]  # ~120 min later than 23:50
+        self.assertIn("bedtime", analyze([], later, as_of=TODAY)["caution_flags"])
+
+    def test_subjective_recovery_is_not_a_wearable_score(self):
+        # Product decision: self-reported fatigue is not a scored dimension, so a
+        # fatigue value must neither create a dimension nor raise a caution flag.
         a = analyze([], [dict(date=TODAY, fatigue=8)], as_of=TODAY)
-        self.assertIn("fatigue", a["caution_flags"])
-        self.assertEqual(recommend(a)["next_workout"]["kind"], "rest")
+        self.assertNotIn("fatigue", a["dimensions"])
+        self.assertNotIn("fatigue", a["caution_flags"])
+        self.assertEqual(a["coverage"]["health_fields_total"], 6)
+        self.assertTrue(any("record_checkin" in text and "not inferred" in text for text in a["limitations"]))
+
+    def test_reference_window_is_configurable(self):
+        wellness = [dict(date=f"2040-11-{d:02d}", sleep_hours=7.0, resting_hr_bpm=50) for d in range(1, 15)]
+        narrow = analyze([], wellness, as_of=TODAY)
+        wide = analyze([], wellness, as_of=TODAY, window_days=14)
+        self.assertEqual(narrow["reference_window_days"], 7)
+        self.assertEqual(narrow["dimensions"]["sleep_hours"]["reference"]["sample_count"], 7)
+        self.assertEqual(wide["reference_window_days"], 14)
+        self.assertEqual(wide["dimensions"]["sleep_hours"]["reference"]["sample_count"], 14)
+        with self.assertRaises(ValueError):
+            analyze([], wellness, as_of=TODAY, window_days=2)
+
+    def test_load_model_is_descriptive_not_a_universal_cutoff(self):
+        a = analyze([], records(), as_of=TODAY)
+        baseline = recommend(a)["week_plan"]
+        a["load_model"] = {"date": TODAY, "ctl": 20.0, "atl": 40.0, "ramp_rate": 3.0}
+        plan = recommend(a)
+        self.assertEqual(plan["week_plan"], baseline)
+        self.assertFalse(plan["rationale"]["load_model_used_for_prescription"])
+        self.assertEqual(plan["rationale"]["load_form"], 20.0)
 
     def test_invalid_input(self):
         for f in (-1, 0):

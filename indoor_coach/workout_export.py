@@ -53,7 +53,9 @@ def preview(proposal, account, timezone, ftp, selection='next', now=None):
     if identity != proposal['id']: raise ValueError('proposal changed')
     courses = []
     for index, workout in enumerate(plan['week_plan']):
-        if selection == 'next' and index: break
+        # Only locally suggested sessions can ever become create requests.
+        if workout.get('fixed') or workout.get('source')=='icu': continue
+        if selection == 'next' and (courses or (index and not plan.get('calendar_commitments'))): break
         if workout['kind'] == 'rest': continue
         steps = []
         for s in workout['steps']:

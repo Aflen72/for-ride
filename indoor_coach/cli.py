@@ -21,8 +21,9 @@ def main():
                 if len(line)>2_000_000: raise ValueError('request too large')
                 req=json.loads(line)
                 if not isinstance(req,dict): raise ValueError('request must be an object')
-                request_id=req.get('id')
-                if request_id is not None and not isinstance(request_id,(str,int)): raise ValueError('id must be string or integer')
+                candidate_id=req.get('id')
+                if candidate_id is not None and type(candidate_id) not in (str,int): raise ValueError('id must be string or integer')
+                request_id=candidate_id
                 result=service.call(req['tool'],req.get('arguments',{}))
                 response={'id':request_id,'result':result}
             except ICUError as exc:

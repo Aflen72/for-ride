@@ -1,5 +1,23 @@
 # 验证记录
 
+## 个人自用骑行教练
+
+在仓库根目录执行以下命令。pytest 会一并发现原有的 unittest 用例。
+
+```sh
+python -m pip install ".[mcp,test]"
+python -m pytest -q
+python -m compileall -q indoor_coach tests tools
+```
+
+- 日常教练覆盖日历原课保留、可用时间和负荷预算、补排、已完成剂量与进阶。
+- 复盘覆盖原始功率和心率流对齐、工作段覆盖率、主动改骑、来源隔离和缺失数据。
+- 恢复与补给覆盖跨午夜睡眠、短窗口同步、单晚波动与持续异常、按课程提供补给建议，以及分开处理摄入量与消耗量。
+- 自动化用例使用合成数据。个人环境另外进行了只读联调，未将原始记录、私人报告或认证文件加入仓库。
+- GitHub Actions 在 Windows 和 Ubuntu 上分别检查 Python 3.10 和 3.12。远端运行结果见 [Actions](https://github.com/Aflen72/for-ride/actions/workflows/tests.yml)。
+
+## 历史版本验证记录
+
 - 本地 Python 3.12：`python -m unittest discover -s tests -v`，117 项测试通过。
 - 包含真实 MCP stdio 子进程握手、工具发现和调用。
 - ICU 网络全部模拟，无真实账户、凭据或健康记录参与测试。

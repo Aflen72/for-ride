@@ -2,15 +2,22 @@
 
 def review_data(analysis, evidence, conflicts):
     issues=[]
+    # Disclosures are true statements that do not, on their own, make the evidence
+    # insufficient. They are reported but never gate the status.
+    disclosures=[]
     def issue(code, detail, action):
         issues.append({'code':code,'evidence':detail,'action':action})
+    def disclose(code, detail, action):
+        disclosures.append({'code':code,'evidence':detail,'action':action})
     load=analysis.get('load',{})
     if not analysis.get('activities'):
         issue('no_recent_eligible_training','No usable indoor activity in the seven-day analysis window.','Check authorized recent records before issuing an individualized course.')
     for k in ('restricted_count','unknown_source_count','unknown_indoor_count'):
         if load.get(k): issue(k,load[k],'Do not treat excluded records as rest or zero load.')
     if analysis.get('ftp_w') is None: issue('ftp_missing',None,'Do not invent watt targets or infer FTP from low heart rate.')
-    if not load.get('tss_complete'): issue('load_incomplete',load.get('estimated_tss_known_only'),'Describe known-only estimates, not complete fatigue load.')
+    if not load.get('tss_complete'): issue('load_incomplete',load.get('estimated_tss_known_only'),'Describe known-only estimates, not complete load.')
+    if load.get('tss_includes_estimates'):
+        disclose('self_reported_load_values',load.get('self_reported_tss_count'),'TSS from self-reported or estimated power is counted but is not measured load; label it whenever citing.')
     for gap in evidence.get('missing_evidence',[]):
         issue('evidence_gap',gap,'Narrow the conclusion; follow next_checks before asking the user to repeat available data.')
     access=evidence.get('data_access', {})
@@ -31,7 +38,7 @@ def review_data(analysis, evidence, conflicts):
     descriptive=[]
     for key,d in analysis.get('dimensions',{}).items():
         if d['status'] in ('insufficient_data','limited_reference'):
-            issue(key+'_reference_unavailable',{'current_present':d['current'] is not None,'reference_count':d['reference']['sample_count']},'Do not claim a trend; check existing comparable personal reference first.')
+            issue(key+'_reference_unavailable',{'current_present':d['current'] is not None,'reference_count':d['reference']['sample_count'],'history_count':d['reference'].get('history_sample_count',d['reference']['sample_count'])},'Do not claim a trend; check existing comparable personal reference first.')
         elif d['current'] is not None:
             (descriptive if key in ('deep_sleep_pct','light_sleep_pct') else usable).append(key)
     if conflicts: issue('source_conflicts',[{'date':r['date'],'fields':r['conflict_fields']} for r in conflicts],'Disclose conflicting sources and priority; do not call either independently verified.')
@@ -41,6 +48,6 @@ def review_data(analysis, evidence, conflicts):
         status,permission='limited','provisional_template_only'
     else:
         status,permission='usable','template_only'
-    return {'status':status,'not_a_health_score':True,'issues':issues,'usable_reference_metrics':usable,'descriptive_reference_metrics':descriptive,
+    return {'status':status,'not_a_health_score':True,'issues':issues,'disclosures':disclosures,'usable_reference_metrics':usable,'descriptive_reference_metrics':descriptive,
             'recommendation_permission':permission,'evidence_workflow':evidence,
             'scope':'Usable means usable for this summary, never medical clearance or verified recovery.'}

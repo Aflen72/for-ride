@@ -47,6 +47,39 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(p.returncode,0); lines=p.stdout.splitlines()
         self.assertEqual(len(lines),2); self.assertIn('error',json.loads(lines[0])); self.assertEqual(json.loads(lines[1]),{'id':2,'result':[]})
         self.assertEqual(p.stderr,'')
+    def test_jsonl_invalid_ids_do_not_break_following_requests(self):
+        invalid_ids = [float('nan'), float('inf'), -float('inf'), 1.5, True, False, [], {'nested': 1}]
+        requests = [{'id': value, 'tool': 'list_proposals'} for value in invalid_ids]
+        requests.append({'id': 'after-invalid', 'tool': 'list_proposals'})
+        process = subprocess.run(
+            [sys.executable, '-m', 'indoor_coach', '--db', ':memory:'],
+            input=''.join(json.dumps(row) + '\n' for row in requests),
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        replies = [json.loads(line) for line in process.stdout.splitlines()]
+        self.assertEqual(len(replies), len(requests))
+        for reply in replies[:-1]:
+            self.assertIsNone(reply['id'])
+            self.assertEqual(reply['error']['code'], 'invalid_request')
+        self.assertEqual(replies[-1], {'id': 'after-invalid', 'result': []})
+        self.assertEqual(process.stderr, '')
+
+    def test_jsonl_valid_ids_round_trip(self):
+        ids = [None, 0, -7, 123, '', 'request-1']
+        requests = [{'id': value, 'tool': 'list_proposals'} for value in ids]
+        requests.append({'tool': 'list_proposals'})
+        requests.append({'id': 'known-id', 'tool': 'unknown-tool'})
+        process = subprocess.run(
+            [sys.executable, '-m', 'indoor_coach', '--db', ':memory:'],
+            input=''.join(json.dumps(row) + '\n' for row in requests),
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        replies = [json.loads(line) for line in process.stdout.splitlines()]
+        self.assertEqual(replies[:-1], [{'id': value, 'result': []} for value in ids + [None]])
+        self.assertEqual(replies[-1]['id'], 'known-id')
+        self.assertEqual(replies[-1]['error']['code'], 'invalid_request')
+        self.assertEqual(process.stderr, '')
+
     def test_no_confirmation_is_approval(self):
         from indoor_coach.service import Service
         s=Service(':memory:')
@@ -62,7 +95,7 @@ class SyncIntegrationTests(unittest.TestCase):
         from indoor_coach.service import Service
         from indoor_coach.icu import normalize_activity, normalize_wellness
         s=Service(':memory:')
-        s.call('import_wellness',{'records':[{'date':'2040-11-15','bedtime':'23:50','fatigue':5}]})
+        s.call('import_wellness',{'records':[{'date':'2040-11-15','bedtime':'23:50'}]})
         with patch('indoor_coach.service.ICUClient.from_env') as factory:
             factory.return_value.activities.return_value=[normalize_activity({'id':'i1','start_date_local':'2040-11-15T10:00:00','type':'VirtualRide','moving_time':3600})]
             factory.return_value.wellness.return_value=[normalize_wellness({'id':'2040-11-15','sleepSecs':25200})]

@@ -1,13 +1,29 @@
 """Resolve an indoor FTP setting as evidence, not as a fresh fitness estimate."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import os
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .icu import ICUError
 from .store import number
 
-FTP_CACHE_AGE = timedelta(hours=24)
+
+def _cache_age_hours():
+    """Default 24h; deployments that cannot refresh daily may raise it (capped at 30 days).
+
+    The preview payload keeps its own 24h expiry, so a longer cache never makes a
+    draft applyable for longer.
+    """
+    raw = os.environ.get("FOR_RIDE_FTP_CACHE_HOURS", "").strip()
+    try:
+        hours = float(raw)
+    except ValueError:
+        return 24.0
+    return min(max(hours, 1.0), 24 * 30)
+
+
+FTP_CACHE_AGE = timedelta(hours=_cache_age_hours())
 
 
 def utc_now():
@@ -54,8 +70,13 @@ class IndoorFTPResolver:
                     self.store.mark_indoor_ftp_refresh_failed(account)
                 return False
             account = verified
+            scope = credential_scope(key)
+            if scope is not None:
+                # Remember which account this credential resolved to so a restart
+                # can still attribute the cached FTP. Only the hash is stored.
+                self.store.remember_icu_credential(scope.hex(), account, utc_now().isoformat())
             if requested == '0':
-                self._alias = (credential_scope(key), account)
+                self._alias = (scope, account)
             settings = client.sport_settings()
             if not isinstance(settings, dict):
                 raise ValueError('unexpected settings shape')
@@ -93,8 +114,15 @@ class IndoorFTPResolver:
         if manual is not None:
             return {'watts': manual, 'source': 'explicit_input', 'status': 'available', 'account': None}
         account = concrete_account(requested)
-        if requested == '0' and self._alias and self._alias[0] == credential_scope(key):
-            account = self._alias[1]
+        if requested == '0':
+            scope = credential_scope(key)
+            if self._alias and self._alias[0] == scope:
+                account = self._alias[1]
+            elif account is None and scope is not None:
+                # Offline path after a restart: the in-memory alias is gone, so look
+                # up the account this same credential resolved to before. A different
+                # key has a different scope and inherits nothing.
+                account = self.store.icu_credential(scope.hex())
         snapshot = self.store.indoor_ftp(account) if account else None
         error = self._last_error if not refreshed and self._last_scope == (requested, credential_scope(key)) else None
         if not snapshot:

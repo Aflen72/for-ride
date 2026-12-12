@@ -37,6 +37,27 @@ class ICUSyncNormalizationTests(unittest.TestCase):
             self.assertEqual(row["avg_hr_bpm"], hr)
             self.assertNotIn("heart_rate_quality", row)
 
+    def test_average_power_uses_secondary_field_only_when_primary_missing(self):
+        cases = [
+            ({'average_watts': 155}, 155),
+            ({'icu_average_watts': None, 'average_watts': 155}, 155),
+            ({'icu_average_watts': 160, 'average_watts': 155}, 160),
+            ({'icu_average_watts': 0, 'average_watts': 155}, 0),
+            ({'icu_average_watts': -1, 'average_watts': 155}, None),
+            ({'icu_average_watts': False, 'average_watts': 155}, None),
+            ({'icu_average_watts': '160', 'average_watts': 155}, None),
+            ({'icu_average_watts': None, 'average_watts': '155'}, None),
+            ({'icu_average_watts': None, 'average_watts': float('nan')}, None),
+            ({'icu_average_watts': None}, None),
+        ]
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                raw = self.activity()
+                del raw['icu_average_watts']
+                row = normalize_activity({**raw, **fields})
+                self.assertEqual(row['avg_power_w'], expected)
+                self.assertEqual('avg_power_w' in row['available_fields'], expected is not None)
+
     def test_activities_isolate_normalization_failures(self):
         secret = "never surface this as an activity ID"
         rows = [None, self.activity(id="i2", start_date_local=None),

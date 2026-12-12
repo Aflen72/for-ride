@@ -125,6 +125,9 @@ def normalize_activity(record):
     duration = _number(record.get("moving_time"))
     if duration is None:
         duration = _number(record.get("elapsed_time"))
+    power = record.get("icu_average_watts")
+    if power is None:
+        power = record.get("average_watts")
     activity_id = record.get("id")
     if type(activity_id) is int:
         activity_id = recoverable_activity_id(activity_id)
@@ -137,7 +140,7 @@ def normalize_activity(record):
         "sport": kind,
         "indoor": indoor,
         "duration_s": duration,
-        "avg_power_w": _number(record.get("icu_average_watts", record.get("average_watts"))),
+        "avg_power_w": _number(power),
         "normalized_power_w": _number(record.get("icu_weighted_avg_watts")),
         "avg_hr_bpm": hr,
         "source": source,
@@ -146,6 +149,19 @@ def normalize_activity(record):
         "hr_zone_upper_bpm": _zone_list(record.get("icu_hr_zones"), boundaries=True),
         "hr_zone_time_s": _zone_list(record.get("icu_hr_zone_times")),
     }
+    stamp = record.get("start_date_local")
+    if not restricted and status != "unknown":
+        if isinstance(stamp,str) and re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d",stamp):
+            result["start_local"] = stamp[:19]
+        # Activity fields in the ICU API. carbs_used and session_rpe are derived
+        # quantities, never evidence of intake or perceived exertion.
+        for field,maximum in (("carbs_ingested",2000),("icu_rpe",10)):
+            val = _number(record.get(field))
+            if val is not None and 0 < val <= maximum:
+                result[field] = val
+        route = record.get("route_id")
+        if type(route) in (int,str) and re.fullmatch(r"[\w.-]{1,100}",str(route)):
+            result["route_id"] = str(route)
     if hr_quality is not None:
         result['heart_rate_quality'] = hr_quality
     if result['hr_zone_upper_bpm'] is not None and result['hr_zone_time_s'] is not None and len(result['hr_zone_upper_bpm']) != len(result['hr_zone_time_s']):
@@ -206,7 +222,7 @@ class ICUClient:
         return cls(key, os.environ.get("INTERVALS_ATHLETE_ID", "0"))
 
     def _request_json(self, method, suffix="", payload=None, *, stage="request",
-                      endpoint="unknown", athlete_id=None):
+                      endpoint="unknown", athlete_id=None, absolute=False):
         """Shared reader/writer transport. No retry, redirect, UA rotation or impersonation.
 
         Callers supply only fixed endpoint suffixes. Athlete profiles are projected by
@@ -219,7 +235,8 @@ class ICUClient:
             raise ValueError("Invalid endpoint suffix")
         if ".." in suffix or suffix.startswith("//"):
             raise ValueError("Invalid endpoint suffix")
-        url = f"{self.BASE_URL}/athlete/{athlete}{suffix}"
+        url = (f"{self.BASE_URL}{suffix}" if absolute
+               else f"{self.BASE_URL}/athlete/{athlete}{suffix}")
         request = urllib.request.Request(url,
             data=json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True,
                             separators=(",", ":")).encode() if payload is not None else None,
@@ -268,6 +285,83 @@ class ICUClient:
             raise ICUError("Intervals.icu returned an unexpected data shape", stage=endpoint,
                            endpoint=endpoint, reason="unexpected_shape")
         return parsed
+
+    def planned_workouts(self, oldest: str, newest: str):
+        start, end = _date(oldest), _date(newest)
+        if not 0 <= (end-start).days <= self.MAX_RANGE_DAYS:
+            raise ValueError("invalid calendar date range")
+        query = urllib.parse.urlencode({"oldest": oldest, "newest": newest,
+                                        "category": "WORKOUT", "resolve": "true"})
+        rows = self._request_json("GET", "/events?"+query, stage="events", endpoint="events")
+        if not isinstance(rows, list):
+            raise ICUError("Unexpected calendar response", stage="events",
+                           endpoint="events", reason="unexpected_shape")
+        return rows
+
+    def athlete_profile(self):
+        """Body weight/height as configured in Intervals.icu, for W/kg work.
+
+        The top-level `weight` field is often null while `icu_weight` holds the real
+        value, so read both. This is the athlete's own profile, never other users'.
+        """
+        data = self._request_json("GET", stage="athlete", endpoint="athlete")
+        if not isinstance(data, dict):
+            raise ICUError("Intervals.icu returned an unexpected profile shape",
+                           stage="athlete", endpoint="athlete", reason="unexpected_shape")
+        weight = _number(data.get("icu_weight"))
+        if weight is None:
+            weight = _number(data.get("weight"))
+        if weight is not None and not 20 <= weight <= 300:
+            weight = None
+        height = _number(data.get("height"))
+        if height is not None and not 80 <= height <= 260:
+            height = None
+        return {"weight_kg": round(weight, 1) if weight is not None else None,
+                "height_cm": round(height, 1) if height is not None else None}
+
+    def streams(self, activity_id, types=("time", "watts", "heartrate"),
+                max_points=200_000):
+        """Native per-sample streams; preserve elapsed time and within-ride variation.
+
+        Streams are what makes intra-ride analysis possible (Pw:HR decoupling, HR
+        drift). They are not covered by the activity summary, so the caller must ask
+        for the specific activity ids it wants.
+        """
+        if not isinstance(activity_id, str) or not re.fullmatch(r"i?[A-Za-z0-9_-]{1,64}", activity_id):
+            raise ValueError("Invalid activity id")
+        wanted = [name for name in types if isinstance(name, str) and re.fullmatch(r"[a-z_]{1,20}", name)]
+        if not wanted:
+            raise ValueError("No supported stream types requested")
+        query = urllib.parse.urlencode({"types": ",".join(wanted)})
+        data = self._request_json("GET", f"/activity/{activity_id}/streams?{query}",
+                                  stage="streams", endpoint="streams", absolute=True)
+        if not isinstance(data, list):
+            raise ICUError("Intervals.icu returned an unexpected stream shape", stage="streams",
+                           endpoint="streams", reason="unexpected_shape")
+        raw = {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name, series = item.get("type"), item.get("data")
+            if name in wanted and isinstance(series, list):
+                raw[name] = series
+        if not raw.get("time"):
+            raise ICUError("Stream payload has no time axis", stage="streams",
+                           endpoint="streams", reason="missing_time")
+        total = len(raw["time"])
+        if total > max_points or any(len(series) != total for series in raw.values()):
+            raise ICUError("Stream arrays exceed the limit or are unaligned", stage="streams",
+                           endpoint="streams", reason="invalid_stream_arrays")
+        clean = {name: [v if isinstance(v,(int,float)) and not isinstance(v,bool)
+                       and math.isfinite(v) else None for v in series]
+                 for name,series in raw.items()}
+        time = clean["time"]
+        if any(t is None for t in time) or any(b<=a for a,b in zip(time,time[1:])):
+            raise ICUError("Stream time must increase", stage="streams", endpoint="streams",
+                           reason="invalid_time_axis")
+        intervals = [b-a for a,b in zip(time,time[1:])]
+        step = intervals[0] if intervals and all(v==intervals[0] for v in intervals) else None
+        return {"id":activity_id,"points":total,"sampling":"native","step_s":step,"streams":clean}
 
     def identity(self):
         """Resolve configured account (0 means authenticated self), whitelist id/timezone.
@@ -350,3 +444,38 @@ class ICUClient:
 
     def wellness(self, oldest: str, newest: str):
         return self._normalize_rows(self._get("wellness", oldest, newest), normalize_wellness)
+
+    def load_model(self, oldest: str, newest: str):
+        """CTL / ATL / rampRate as computed by Intervals.icu, one row per day.
+
+        These are the platform's own load model, not a fresh estimate from this
+        package: evidence about load, not about fitness.
+        """
+        rows = []
+        for row in self._get("wellness", oldest, newest):
+            day = str(row.get("id") or "")[:10]
+            if len(day) != 10:
+                continue
+            rows.append({
+                "date": day,
+                "ctl": _number(row.get("ctl")),
+                "atl": _number(row.get("atl")),
+                "ramp_rate": _number(row.get("rampRate")),
+            })
+        # The platform omits rampRate on some accounts/days. Fall back to the
+        # standard definition (7-day CTL delta) and record which one was used, so a
+        # missing field never silently becomes "no ramp".
+        rows.sort(key=lambda item: item["date"])
+        by_day = {item["date"]: item for item in rows}
+        for item in rows:
+            if item["ramp_rate"] is not None:
+                item["ramp_rate_basis"] = "platform"
+                continue
+            earlier = (dt.date.fromisoformat(item["date"]) - dt.timedelta(days=7)).isoformat()
+            previous = by_day.get(earlier)
+            if item["ctl"] is not None and previous and previous.get("ctl") is not None:
+                item["ramp_rate"] = round(item["ctl"] - previous["ctl"], 2)
+                item["ramp_rate_basis"] = "ctl_delta_7d"
+            else:
+                item["ramp_rate_basis"] = None
+        return rows

@@ -49,10 +49,15 @@ class WorkflowTests(unittest.TestCase):
         a=self.s.call('analyze',{'as_of':'2040-11-15','ftp':200})
         p=self.s.call('propose_plan',{'as_of':'2040-11-15','ftp':200})
         self.assertEqual(a['data_review']['snapshot_id'],p['plan']['data_review']['snapshot_id'])
-        self.s.call('import_wellness',{'records':[{'date':'2040-11-15','fatigue':9}]})
+        # Additional measured riding must update the reference and snapshot,
+        # without mistaking incomplete recording for a reason to cap the week at 90.
+        self.s.call('import_activities',{'records':[{'id':'synthetic-heavy','date':'2040-11-15','source':'UPLOAD','sport':'VirtualRide','indoor':True,'duration_s':7200,'avg_power_w':200,'normalized_power_w':200,'avg_hr_bpm':150,'hr_zone_upper_bpm':[110,130,150,170,190]}]})
         new=self.s.call('propose_plan',{'as_of':'2040-11-15','ftp':200})
         self.assertNotEqual(a['data_review']['snapshot_id'],new['plan']['data_review']['snapshot_id'])
-        self.assertEqual(new['plan']['next_workout']['kind'],'rest')
+        self.assertEqual(len(new['plan']['rationale']['recent_activity_context']),2)
+        self.assertFalse(any(w['kind'] in ('quality','tempo','threshold') for w in new['plan']['week_plan']))
+        self.assertEqual(new['plan']['planned_minutes'],180)
+        self.assertEqual(new['plan']['planning_limits']['volume_evidence']['observed_session_count'],2)
     def test_health_conflict_and_hrv_uncomparable_disclosed(self):
         self.seed()
         self.s.store.save_wellness([{'date':'2040-11-15','sleep_hours':8,'hrv_ms':50}],'manual')

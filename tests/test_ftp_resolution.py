@@ -28,6 +28,7 @@ class FTPResolutionTests(unittest.TestCase):
         self.addCleanup(self.factory_patch.stop)
         self.client = self.factory.return_value
         self.client.activities.return_value = [RIDE]
+        self.client.planned_workouts.return_value = []
         self.client.wellness.return_value = []
         self.client.identity.return_value = {'id':'i2345','timezone':'UTC'}
         self.client.sport_settings.return_value = {'athlete_id':'i2345','types':['Ride'],'indoor_ftp':215,'ftp':245}
@@ -66,6 +67,8 @@ class FTPResolutionTests(unittest.TestCase):
         self.assertIsNone(old['ftp_w'])
         self.assertEqual(old['ftp_basis']['status'],'not_historical')
         self.mock_clock.return_value=NOW+timedelta(hours=24)
+        # Cover the additional calendar day without refreshing the stale FTP.
+        self.s.call('get_icu_workouts',{'oldest':'2040-11-16','newest':'2040-11-23','refresh':True})
         draft=self.s.call('propose_plan',{'as_of':'2040-11-16'})
         self.assertEqual(draft['plan']['ftp_basis']['status'],'stale')
         self.assertTrue(all(s['power_w'] is None for w in draft['plan']['week_plan'] for s in w['steps']))

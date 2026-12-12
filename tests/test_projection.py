@@ -20,6 +20,34 @@ def plan(n=0, unsafe=False):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_missing_today_falls_back_to_latest_wellness(self):
+        s=Service(':memory:')
+        try:
+            s.call('import_wellness',{'records':[{'date':'2040-11-14','sleep_hours':7.5,
+                                                  'resting_hr_bpm':50,'hrv_ms':60,
+                                                  'hrv_type':'RMSSD','device':'synthetic'}]})
+            full=s.call('analyze',{'as_of':'2040-11-15'})
+            human=s.call('analyze',{'as_of':'2040-11-15','detail':'human'})
+        finally:
+            s.store.close()
+        self.assertEqual(full.get('data_date'),'2040-11-14')
+        self.assertEqual(full['as_of'],'2040-11-14')
+        self.assertEqual(full['dimensions']['sleep_hours']['current'],7.5)
+        self.assertIn('数据日期',human['text'])
+
+    def test_human_detail_renders_markdown(self):
+        s=Service(':memory:')
+        try:
+            human=s.call('analyze',{'as_of':'2040-11-15','ftp':240,'detail':'human'})
+        finally:
+            s.store.close()
+        self.assertEqual(human['format'],'markdown')
+        text=human['text']
+        self.assertIn('训练与恢复报告',text)
+        self.assertIn('恢复指标',text)
+        self.assertIn('教练建议',text)
+        self.assertNotIn('这是证据整理，不是诊断',text)
+
     def setUp(self): self.s=Service(':memory:')
     def tearDown(self): self.s.store.close()
     def test_default_full_backward_compatible(self):
